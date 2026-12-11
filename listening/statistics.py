@@ -10,3 +10,10 @@ def monthly_listens(profile, month):
         played_at__gte=start,
         played_at__lt=end,
     )
+
+def monthly_summary(profile, month):
+    listens = monthly_listens(profile, month)
+    return {
+        "plays": listens.count(),
+        "artist_count": listens.values("track__artist_key").distinct().count(),
+    }

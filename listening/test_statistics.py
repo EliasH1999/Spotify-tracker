@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from django.test import TestCase
 
 from .models import Listen, ListeningProfile, Track
-from .statistics import monthly_listens
+from .statistics import monthly_listens, monthly_summary
 
 
 class MonthlyListensTests(TestCase):
@@ -100,4 +100,71 @@ class MonthlyListensTests(TestCase):
         self.assertCountEqual(
             monthly_listens(self.profile, date(2026, 11, 1)),
             [first, last],
+        )
+
+
+class MonthlySummaryTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.profile = ListeningProfile.objects.create(
+            username="summary-listener",
+            username_key="summary-listener",
+        )
+        cls.other_profile = ListeningProfile.objects.create(
+            username="other-summary-listener",
+            username_key="other-summary-listener",
+        )
+        cls.tracks = [
+            Track.objects.create(
+                artist=artist,
+                title=title,
+                artist_key=artist_key,
+                title_key=title.lower(),
+            )
+            for artist, title, artist_key in [
+                ("Sample Artist", "First Track", "sample artist"),
+                ("SAMPLE ARTIST", "Second Track", "sample artist"),
+                ("Another Artist", "Third Track", "another artist"),
+            ]
+        ]
+
+    def test_counts_plays_and_distinct_normalized_artists(self):
+        instant = datetime(2026, 11, 10, 12, tzinfo=timezone.utc)
+        for index, track in enumerate([
+            self.tracks[0], self.tracks[0], self.tracks[1], self.tracks[2],
+        ]):
+            Listen.objects.create(
+                profile=self.profile,
+                track=track,
+                played_at=instant + timedelta(minutes=4 * index),
+            )
+
+        self.assertEqual(
+            monthly_summary(self.profile, date(2026, 11, 1)),
+            {"plays": 4, "artist_count": 2},
+        )
+
+    def test_empty_month_has_zero_plays_and_artists(self):
+        self.assertEqual(
+            monthly_summary(self.profile, date(2026, 11, 1)),
+            {"plays": 0, "artist_count": 0},
+        )
+
+    def test_excludes_other_profiles_and_months(self):
+        instant = datetime(2026, 11, 10, 12, tzinfo=timezone.utc)
+        Listen.objects.create(
+            profile=self.profile, track=self.tracks[0], played_at=instant,
+        )
+        Listen.objects.create(
+            profile=self.other_profile, track=self.tracks[2], played_at=instant,
+        )
+        Listen.objects.create(
+            profile=self.profile,
+            track=self.tracks[2],
+            played_at=datetime(2026, 10, 10, 12, tzinfo=timezone.utc),
+        )
+
+        self.assertEqual(
+            monthly_summary(self.profile, date(2026, 11, 1)),
+            {"plays": 1, "artist_count": 1},
         )
