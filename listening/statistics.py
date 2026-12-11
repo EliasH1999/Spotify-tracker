@@ -39,12 +39,39 @@ def top_artists(profile, month):
         .order_by("-plays", "track__artist_key")
     )
 
-    artists = []
+    return _with_ranks(
+        {"name": row["name"], "plays": row["plays"]} for row in rows
+    )
+
+
+def top_tracks(profile, month):
+    """Rank distinct stored tracks; title then artist breaks alphabetical ties."""
+    rows = (
+        monthly_listens(profile, month)
+        .values(
+            "track_id",
+            "track__title",
+            "track__artist",
+            "track__title_key",
+            "track__artist_key",
+        )
+        .annotate(plays=Count("pk"))
+        .order_by("-plays", "track__title_key", "track__artist_key")
+    )
+    return _with_ranks(
+        {"title": row["track__title"], "artist": row["track__artist"], "plays": row["plays"]}
+        for row in rows
+    )
+
+
+def _with_ranks(rows):
+    """Give equally counted rows the same rank without changing their order."""
+    ranked_rows = []
     previous_plays = None
     rank = 0
     for position, row in enumerate(rows, start=1):
         if row["plays"] != previous_plays:
             rank = position
-        artists.append({"name": row["name"], "plays": row["plays"], "rank": rank})
+        ranked_rows.append({**row, "rank": rank})
         previous_plays = row["plays"]
-    return artists
+    return ranked_rows

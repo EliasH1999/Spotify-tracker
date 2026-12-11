@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from django.test import TestCase
 
 from .models import Listen, ListeningProfile, Track
-from .statistics import monthly_listens, monthly_summary, top_artists
+from .statistics import monthly_listens, monthly_summary, top_artists, top_tracks
 
 
 class MonthlyListensTests(TestCase):
@@ -313,3 +313,103 @@ class TopArtistsTests(TestCase):
 
     def test_empty_month_has_no_rankings(self):
         self.assertEqual(top_artists(self.profile, date(2026, 11, 1)), [])
+
+
+class TopTracksTests(TestCase):
+    def setUp(self):
+        self.profile = ListeningProfile.objects.create(
+            username="track-ranking-listener",
+            username_key="track-ranking-listener",
+        )
+        self.other_profile = ListeningProfile.objects.create(
+            username="other-track-ranking-listener",
+            username_key="other-track-ranking-listener",
+        )
+
+    def track(self, title, artist="Sample Artist"):
+        return Track.objects.create(
+            artist=artist,
+            title=title,
+            artist_key=artist.casefold(),
+            title_key=title.casefold(),
+        )
+
+    def plays(self, track, count=1, profile=None, start=None):
+        instant = start or datetime(2026, 11, 10, 12, tzinfo=timezone.utc)
+        for index in range(count):
+            Listen.objects.create(
+                profile=profile if profile is not None else self.profile,
+                track=track,
+                played_at=instant + timedelta(minutes=4 * index),
+            )
+
+    def test_counts_repeated_track_plays_across_album_names(self):
+        track = self.track("Repeated Song")
+        instant = datetime(2026, 11, 10, 12, tzinfo=timezone.utc)
+        for index, album in enumerate(["Original Album", "Compilation", ""]):
+            Listen.objects.create(
+                profile=self.profile,
+                track=track,
+                played_at=instant + timedelta(minutes=4 * index),
+                album=album,
+            )
+        self.plays(self.track("Another Song"))
+
+        self.assertEqual(
+            top_tracks(self.profile, date(2026, 11, 1)),
+            [
+                {"title": "Repeated Song", "artist": "Sample Artist", "plays": 3, "rank": 1},
+                {"title": "Another Song", "artist": "Sample Artist", "plays": 1, "rank": 2},
+            ],
+        )
+
+    def test_keeps_live_versions_and_remixes_separate(self):
+        self.plays(self.track("Song"), count=3)
+        self.plays(self.track("Song - Live"), count=2)
+        self.plays(self.track("Song (Remix)"))
+
+        self.assertEqual(
+            top_tracks(self.profile, date(2026, 11, 1)),
+            [
+                {"title": "Song", "artist": "Sample Artist", "plays": 3, "rank": 1},
+                {"title": "Song - Live", "artist": "Sample Artist", "plays": 2, "rank": 2},
+                {"title": "Song (Remix)", "artist": "Sample Artist", "plays": 1, "rank": 3},
+            ],
+        )
+
+    def test_ties_sort_by_normalized_title_then_artist_and_share_ranks(self):
+        self.plays(self.track("Blue Track", artist="Beta"), count=2)
+        self.plays(self.track("Tail Track"))
+        self.plays(self.track("Leader"), count=3)
+        self.plays(self.track("Blue Track", artist="alpha"), count=2)
+        self.plays(self.track("a song"), count=2)
+
+        self.assertEqual(
+            top_tracks(self.profile, date(2026, 11, 1)),
+            [
+                {"title": "Leader", "artist": "Sample Artist", "plays": 3, "rank": 1},
+                {"title": "a song", "artist": "Sample Artist", "plays": 2, "rank": 2},
+                {"title": "Blue Track", "artist": "alpha", "plays": 2, "rank": 2},
+                {"title": "Blue Track", "artist": "Beta", "plays": 2, "rank": 2},
+                {"title": "Tail Track", "artist": "Sample Artist", "plays": 1, "rank": 5},
+            ],
+        )
+
+    def test_excludes_other_profiles_and_months(self):
+        own = self.track("Own Track")
+        excluded = self.track("Excluded Track")
+        self.plays(own)
+        self.plays(excluded, count=3, profile=self.other_profile)
+        self.plays(
+            excluded,
+            count=3,
+            start=datetime(2026, 10, 15, 12, tzinfo=timezone.utc),
+        )
+
+        self.assertEqual(
+            top_tracks(self.profile, date(2026, 11, 1)),
+            [{"title": "Own Track", "artist": "Sample Artist", "plays": 1, "rank": 1}],
+        )
+
+    def test_empty_month_has_no_rankings(self):
+        self.assertEqual(top_tracks(self.profile, date(2026, 11, 1)), [])
