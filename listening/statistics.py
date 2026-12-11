@@ -1,3 +1,5 @@
+from django.db.models import Sum
+
 from .models import Listen
 from .time_ranges import month_bounds
 
@@ -13,10 +15,16 @@ def monthly_listens(profile, month):
 
 
 def monthly_summary(profile, month):
-    """Summarize saved plays, artists, and track-duration availability."""
+    """Summarize saved plays; minutes estimate song lengths, not time heard."""
     listens = monthly_listens(profile, month)
+    plays = listens.count()
+    known_duration_plays = listens.filter(track__duration_ms__isnull=False).count()
+    duration_ms = listens.aggregate(total=Sum("track__duration_ms"))["total"]
+
     return {
-        "plays": listens.count(),
+        "plays": plays,
         "artist_count": listens.values("track__artist_key").distinct().count(),
-        "known_duration_plays": listens.filter(track__duration_ms__isnull=False).count(),
+        "known_duration_plays": known_duration_plays,
+        "estimated_minutes": duration_ms / 60_000 if duration_ms is not None else None,
+        "duration_coverage": known_duration_plays / plays * 100 if plays else 0.0,
     }
