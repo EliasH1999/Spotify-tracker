@@ -1,0 +1,103 @@
+"""Monthly statistics checks using synthetic records and an isolated test database."""
+from datetime import date, datetime, timedelta, timezone
+
+from django.test import TestCase
+
+from .models import Listen, ListeningProfile, Track
+from .statistics import monthly_listens
+
+
+class MonthlyListensTests(TestCase):
+    def setUp(self):
+        self.profile = ListeningProfile.objects.create(
+            username="sample-listener",
+            username_key="sample-listener",
+        )
+        self.other_profile = ListeningProfile.objects.create(
+            username="another-listener",
+            username_key="another-listener",
+        )
+        self.track = Track.objects.create(
+            artist="Sample Artist",
+            title="Sample Track",
+            artist_key="sample artist",
+            title_key="sample track",
+        )
+
+    def play(self, played_at, profile=None):
+        return Listen.objects.create(
+            profile=profile if profile is not None else self.profile,
+            track=self.track,
+            played_at=played_at,
+        )
+
+    def test_local_month_includes_start_and_excludes_next_month(self):
+        # Expected UTC instants are explicit, independent of month_bounds().
+        # March and October have different offsets at their two boundaries.
+        cases = [
+            (date(2026, 11, 19), (2026, 10, 31, 23), (2026, 11, 30, 23)),
+            (date(2026, 3, 1), (2026, 2, 28, 23), (2026, 3, 31, 22)),
+            (date(2026, 10, 1), (2026, 9, 30, 22), (2026, 10, 31, 23)),
+            (date(2026, 12, 1), (2026, 11, 30, 23), (2026, 12, 31, 23)),
+            (date(2024, 2, 1), (2024, 1, 31, 23), (2024, 2, 29, 23)),
+        ]
+        for month, start_parts, end_parts in cases:
+            with self.subTest(month=month):
+                profile = ListeningProfile.objects.create(
+                    username=f"boundary-{month:%Y-%m}",
+                    username_key=f"boundary-{month:%Y-%m}",
+                )
+                start = datetime(*start_parts, tzinfo=timezone.utc)
+                end = datetime(*end_parts, tzinfo=timezone.utc)
+                self.play(start - timedelta(microseconds=1), profile=profile)
+                first = self.play(start, profile=profile)
+                last = self.play(end - timedelta(microseconds=1), profile=profile)
+                self.play(end, profile=profile)
+
+                self.assertCountEqual(
+                    monthly_listens(profile, month),
+                    [first, last],
+                )
+
+    def test_only_returns_the_requested_profile(self):
+        instant = datetime(2026, 11, 10, 12, tzinfo=timezone.utc)
+        own_play = self.play(instant)
+        self.play(instant, profile=self.other_profile)
+
+        self.assertCountEqual(
+            monthly_listens(self.profile, date(2026, 11, 1)),
+            [own_play],
+        )
+
+    def test_repeated_track_plays_remain_separate(self):
+        instant = datetime(2026, 11, 10, 12, tzinfo=timezone.utc)
+        first = self.play(instant)
+        second = self.play(instant + timedelta(minutes=4))
+
+        self.assertCountEqual(
+            monthly_listens(self.profile, date(2026, 11, 1)),
+            [first, second],
+        )
+
+    def test_month_without_saved_plays_returns_an_empty_queryset(self):
+        self.play(datetime(2026, 10, 15, 12, tzinfo=timezone.utc))
+
+        self.assertEqual(
+            monthly_listens(self.profile, date(2026, 11, 1)).count(),
+            0,
+        )
+
+    def test_uses_the_profiles_reporting_timezone(self):
+        self.profile.reporting_timezone = "UTC"
+        self.profile.save(update_fields=["reporting_timezone"])
+        # Stockholm would place this play in November; UTC places it in October.
+        self.play(datetime(2026, 10, 31, 23, 30, tzinfo=timezone.utc))
+        first = self.play(datetime(2026, 11, 1, tzinfo=timezone.utc))
+        # Stockholm would place this play in December; UTC keeps it in November.
+        last = self.play(datetime(2026, 11, 30, 23, 30, tzinfo=timezone.utc))
+        self.play(datetime(2026, 12, 1, tzinfo=timezone.utc))
+
+        self.assertCountEqual(
+            monthly_listens(self.profile, date(2026, 11, 1)),
+            [first, last],
+        )
