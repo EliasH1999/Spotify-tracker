@@ -11,9 +11,12 @@ def monthly_listens(profile, month):
         played_at__lt=end,
     )
 
+
 def monthly_summary(profile, month):
+    """Summarize saved plays, artists, and track-duration availability."""
     listens = monthly_listens(profile, month)
     return {
         "plays": listens.count(),
         "artist_count": listens.values("track__artist_key").distinct().count(),
+        "known_duration_plays": listens.filter(track__duration_ms__isnull=False).count(),
     }

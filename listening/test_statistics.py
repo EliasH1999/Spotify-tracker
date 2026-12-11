@@ -141,16 +141,18 @@ class MonthlySummaryTests(TestCase):
 
         self.assertEqual(
             monthly_summary(self.profile, date(2026, 11, 1)),
-            {"plays": 4, "artist_count": 2},
+            {"plays": 4, "artist_count": 2, "known_duration_plays": 0},
         )
 
     def test_empty_month_has_zero_plays_and_artists(self):
         self.assertEqual(
             monthly_summary(self.profile, date(2026, 11, 1)),
-            {"plays": 0, "artist_count": 0},
+            {"plays": 0, "artist_count": 0, "known_duration_plays": 0},
         )
 
     def test_excludes_other_profiles_and_months(self):
+        self.tracks[2].duration_ms = 180_000
+        self.tracks[2].save(update_fields=["duration_ms"])
         instant = datetime(2026, 11, 10, 12, tzinfo=timezone.utc)
         Listen.objects.create(
             profile=self.profile, track=self.tracks[0], played_at=instant,
@@ -166,5 +168,40 @@ class MonthlySummaryTests(TestCase):
 
         self.assertEqual(
             monthly_summary(self.profile, date(2026, 11, 1)),
-            {"plays": 1, "artist_count": 1},
+            {"plays": 1, "artist_count": 1, "known_duration_plays": 0},
+        )
+
+    def test_counts_each_play_with_a_known_duration(self):
+        self.tracks[0].duration_ms = 180_000
+        self.tracks[0].save(update_fields=["duration_ms"])
+        instant = datetime(2026, 11, 10, 12, tzinfo=timezone.utc)
+        for index, track in enumerate([
+            self.tracks[0], self.tracks[0], self.tracks[1],
+        ]):
+            Listen.objects.create(
+                profile=self.profile,
+                track=track,
+                played_at=instant + timedelta(minutes=4 * index),
+            )
+
+        self.assertEqual(
+            monthly_summary(self.profile, date(2026, 11, 1)),
+            {"plays": 3, "artist_count": 1, "known_duration_plays": 2},
+        )
+
+    def test_all_plays_can_have_known_durations(self):
+        for track in self.tracks[:2]:
+            track.duration_ms = 180_000
+            track.save(update_fields=["duration_ms"])
+        instant = datetime(2026, 11, 10, 12, tzinfo=timezone.utc)
+        for index, track in enumerate(self.tracks[:2]):
+            Listen.objects.create(
+                profile=self.profile,
+                track=track,
+                played_at=instant + timedelta(minutes=4 * index),
+            )
+
+        self.assertEqual(
+            monthly_summary(self.profile, date(2026, 11, 1)),
+            {"plays": 2, "artist_count": 1, "known_duration_plays": 2},
         )
