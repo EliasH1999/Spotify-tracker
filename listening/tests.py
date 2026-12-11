@@ -15,7 +15,7 @@ class DashboardTests(SimpleTestCase):
 
     def test_current_month_is_clearly_a_partial_sample(self):
         response = self.client.get("/")
-        self.assertContains(response, "November, in rotation")
+        self.assertContains(response, "November 2026")
         self.assertContains(response, "Month in progress")
         self.assertContains(response, "invented sample data")
         self.assertContains(response, "Paper Satellites")
@@ -23,7 +23,7 @@ class DashboardTests(SimpleTestCase):
 
     def test_month_selection_changes_the_results(self):
         response = self.client.get("/", {"month": "2026-10"})
-        self.assertContains(response, "October, in rotation")
+        self.assertContains(response, "October 2026")
         self.assertContains(response, "Completed calendar month")
         self.assertNotContains(response, "Month in progress")
         self.assertEqual(response.context["dashboard"]["plays"], 100)
