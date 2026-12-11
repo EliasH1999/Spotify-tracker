@@ -1,5 +1,11 @@
-from django.db.models import Count, Min, Sum
+from calendar import monthrange
+from zoneinfo import ZoneInfo
 
+from django.db.models import Count, Min, Sum
+from django.db.models.functions import TruncDate
+from django.utils import timezone
+
+from .identity import normalize_name
 from .models import Listen
 from .time_ranges import month_bounds
 
@@ -75,3 +81,86 @@ def _with_ranks(rows):
         ranked_rows.append({**row, "rank": rank})
         previous_plays = row["plays"]
     return ranked_rows
+
+
+def top_albums(profile, month):
+    """Rank recorded artist/album pairs, excluding absent album names."""
+    rows = (
+        monthly_listens(profile, month)
+        .values("track__artist_key", "album")
+        .annotate(artist=Min("track__artist"), plays=Count("pk"))
+        .order_by()
+    )
+    albums = {}
+    for row in rows:
+        album_key = normalize_name(row["album"])
+        if not album_key:
+            continue
+        key = (row["track__artist_key"], album_key)
+        album = albums.setdefault(key, {
+            "name": row["album"].strip(),
+            "artist": row["artist"],
+            "artist_key": row["track__artist_key"],
+            "album_key": album_key,
+            "plays": 0,
+        })
+        album["plays"] += row["plays"]
+        # Keep a deterministic source spelling when names vary between plays.
+        album["name"] = min(album["name"], row["album"].strip())
+        album["artist"] = min(album["artist"], row["artist"])
+
+    ordered = sorted(
+        albums.values(),
+        key=lambda album: (-album["plays"], album["album_key"], album["artist_key"]),
+    )
+    return _with_ranks(
+        {"name": album["name"], "artist": album["artist"], "plays": album["plays"]}
+        for album in ordered
+    )
+
+
+def daily_activity(profile, month, today=None):
+    """Return local daily counts, with None for days that have not happened."""
+    month = month.replace(day=1)
+    zone = ZoneInfo(profile.reporting_timezone)
+    if today is None:
+        today = timezone.localdate(timezone=zone)
+    rows = (
+        monthly_listens(profile, month)
+        .annotate(day=TruncDate("played_at", tzinfo=zone))
+        .values("day")
+        .annotate(plays=Count("pk"))
+        .order_by("day")
+    )
+    counts = {row["day"].day: row["plays"] for row in rows}
+    return [
+        {
+            "day": day,
+            "plays": counts.get(day, 0) if month.replace(day=day) <= today else None,
+        }
+        for day in range(1, monthrange(month.year, month.month)[1] + 1)
+    ]
+
+
+def build_monthly_dashboard(profile, month, today=None):
+    """Collect saved statistics and chart display values without API requests."""
+    summary = monthly_summary(profile, month)
+    albums = top_albums(profile, month)
+    activity = daily_activity(profile, month, today=today)
+    peak = max((day["plays"] or 0 for day in activity), default=0)
+    labels = {1, 5, 10, 15, 20, 25, len(activity)}
+    for day in activity:
+        day["height"] = round((day["plays"] or 0) / peak * 100) if peak else 0
+        day["label"] = day["day"] in labels
+
+    return {
+        **summary,
+        "artists": top_artists(profile, month),
+        "tracks": top_tracks(profile, month),
+        "albums": albums,
+        "album_count": len(albums),
+        "missing_album_plays": summary["plays"] - sum(album["plays"] for album in albums),
+        "activity": activity,
+        "month_days": len(activity),
+        "available_days": sum(day["plays"] is not None for day in activity),
+    }
