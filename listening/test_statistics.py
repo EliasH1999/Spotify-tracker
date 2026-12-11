@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from django.test import TestCase
 
 from .models import Listen, ListeningProfile, Track
-from .statistics import monthly_listens, monthly_summary
+from .statistics import monthly_listens, monthly_summary, top_artists
 
 
 class MonthlyListensTests(TestCase):
@@ -231,3 +231,85 @@ class MonthlySummaryTests(TestCase):
         self.assertAlmostEqual(summary["estimated_minutes"], 3.000066666666667)
         self.assertEqual(summary["known_duration_plays"], 3)
         self.assertEqual(summary["duration_coverage"], 75.0)
+
+
+class TopArtistsTests(TestCase):
+    def setUp(self):
+        self.profile = ListeningProfile.objects.create(
+            username="ranking-listener",
+            username_key="ranking-listener",
+        )
+        self.other_profile = ListeningProfile.objects.create(
+            username="other-ranking-listener",
+            username_key="other-ranking-listener",
+        )
+
+    def track(self, artist, title="Sample Track"):
+        return Track.objects.create(
+            artist=artist,
+            title=title,
+            artist_key=artist.casefold(),
+            title_key=title.casefold(),
+        )
+
+    def plays(self, track, count=1, profile=None, start=None):
+        instant = start or datetime(2026, 11, 10, 12, tzinfo=timezone.utc)
+        for index in range(count):
+            Listen.objects.create(
+                profile=profile if profile is not None else self.profile,
+                track=track,
+                played_at=instant + timedelta(minutes=4 * index),
+            )
+
+    def test_combines_tracks_and_case_variations_and_counts_repeated_plays(self):
+        first = self.track("Sample Artist", "First Track")
+        second = self.track("SAMPLE ARTIST", "Second Track")
+        # A shared song title must not merge two different artists.
+        other = self.track("Another Artist", "First Track")
+        self.plays(first, count=2)
+        self.plays(second)
+        self.plays(other)
+
+        self.assertEqual(
+            top_artists(self.profile, date(2026, 11, 1)),
+            [
+                {"name": "SAMPLE ARTIST", "plays": 3, "rank": 1},
+                {"name": "Another Artist", "plays": 1, "rank": 2},
+            ],
+        )
+
+    def test_ties_share_rank_and_sort_by_normalized_artist_name(self):
+        # Insert in a different order from both the ranking and the tie order.
+        self.plays(self.track("Beta Band"), count=2)
+        self.plays(self.track("Tail Artist"))
+        self.plays(self.track("Zebra"), count=3)
+        self.plays(self.track("amber"), count=2)
+
+        self.assertEqual(
+            top_artists(self.profile, date(2026, 11, 1)),
+            [
+                {"name": "Zebra", "plays": 3, "rank": 1},
+                {"name": "amber", "plays": 2, "rank": 2},
+                {"name": "Beta Band", "plays": 2, "rank": 2},
+                {"name": "Tail Artist", "plays": 1, "rank": 4},
+            ],
+        )
+
+    def test_excludes_other_profiles_and_months(self):
+        own = self.track("Own Artist")
+        excluded = self.track("Excluded Artist")
+        self.plays(own)
+        self.plays(excluded, count=3, profile=self.other_profile)
+        self.plays(
+            excluded,
+            count=3,
+            start=datetime(2026, 10, 15, 12, tzinfo=timezone.utc),
+        )
+
+        self.assertEqual(
+            top_artists(self.profile, date(2026, 11, 1)),
+            [{"name": "Own Artist", "plays": 1, "rank": 1}],
+        )
+
+    def test_empty_month_has_no_rankings(self):
+        self.assertEqual(top_artists(self.profile, date(2026, 11, 1)), [])
